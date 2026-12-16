@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -179,20 +181,57 @@ func TestPublicKeyFetchedForEveryVerification(t *testing.T) {
 
 func TestPublicKeyAcquisitionErrors(t *testing.T) {
 	data, signature := testutil.OfficialLuaRocksArchive(t)
+	const armorHeader = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n"
+	const armorFooter = "\n-----END PGP PUBLIC KEY BLOCK-----"
 	for _, tc := range []struct {
-		name, keyBody, want string
+		name, body, want string
 	}{
-		{"invalid armor", "!", "invalid public key armor body"},
-		{"invalid key packets", "YWJj", "verification failed"},
+		{"empty", "", "no public keys received"},
+		{"HTML", "<html>error</html>", "invalid public key armor"},
+		{"invalid armor", armorHeader + "!" + armorFooter, "invalid public key armor body"},
+		{"invalid key packets", armorHeader + "YWJj" + armorFooter, "verification failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			key := "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + tc.keyBody + "\n-----END PGP PUBLIC KEY BLOCK-----"
 			server := testutil.NewDownloadTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(key))
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			err := verifyLuaRocksSignature(server.URL, data, signature)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tc.want)
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		redirect bool
+		want     string
+	}{
+		{"HTTP URL", false, "refusing non-HTTPS download"},
+		{"HTTPS redirect to HTTP", true, "refusing non-HTTPS redirect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connections int32
+			plain := httptest.NewUnstartedServer(http.NotFoundHandler())
+			plain.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					atomic.AddInt32(&connections, 1)
+				}
+			}
+			plain.Start()
+			t.Cleanup(plain.Close)
+
+			keyURL := plain.URL
+			if tc.redirect {
+				secure := testutil.NewDownloadTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, plain.URL, http.StatusFound)
+				}))
+				keyURL = secure.URL
+			}
+			err := verifyLuaRocksSignature(keyURL, data, signature)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "cannot download LuaRocks public key")
+			require.Contains(t, err.Error(), tc.want)
+			require.Zero(t, atomic.LoadInt32(&connections))
 		})
 	}
 }

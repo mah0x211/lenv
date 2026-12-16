@@ -82,26 +82,50 @@ func TestIfMissingReportsInaccessibleInstallation(t *testing.T) {
 }
 
 func TestLatestSelectionFailureKeepsInstallation(t *testing.T) {
-	root := newLocalInstallRoot(t)
-	oldLua := config.LuaCfg
-	t.Cleanup(func() { config.LuaCfg = oldLua })
-	config.LuaCfg = &config.TargetConfig{Name: "lua", RootDir: filepath.Join(root, "lua"), VersionFile: filepath.Join(root, "lua_vers.txt")}
-	runtime := filepath.Join(config.LuaCfg.RootDir, "5.4.8")
-	testutil.CreateDirectoryWithMarker(t, filepath.Join(runtime, "luarocks"))
-	require.NoError(t, os.WriteFile(filepath.Join(runtime, "marker"), []byte("installed"), 0600))
-	require.NoError(t, os.Symlink("lua/5.4.8", config.CurrentDir))
-	require.NoError(t, version.NewVersions().WriteFile(config.LuaCfg.VersionFile))
+	for _, tc := range []struct {
+		name, query, target, release string
+		branch                       bool
+	}{
+		{"empty Lua metadata", "latest", "lua", "", false},
+		{"Lua prerelease only", "latest", "lua", "5.5.0-rc1", false},
+		{"LuaJIT branch only", "lj-latest", "luajit", "v2.1", true},
+		{"LuaRocks prerelease only", ":latest", "luarocks", "3.13.0-rc1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newLocalInstallRoot(t)
+			oldLua, oldJit := config.LuaCfg, config.LuaJitCfg
+			t.Cleanup(func() { config.LuaCfg, config.LuaJitCfg = oldLua, oldJit })
+			runtime := filepath.Join(root, "lua", "5.4.8")
+			config.LuaCfg = &config.TargetConfig{Name: "lua", RootDir: filepath.Join(root, "lua"), VersionFile: filepath.Join(root, "lua_vers.txt")}
+			config.LuaJitCfg = &config.TargetConfig{Name: "luajit", RootDir: filepath.Join(root, "luajit"), VersionFile: filepath.Join(root, "luajit_vers.txt")}
+			config.LuaRocksCfg.RootDir = filepath.Join(runtime, "luarocks")
+			config.LuaRocksCfg.VersionFile = filepath.Join(root, "luarocks_vers.txt")
+			testutil.CreateDirectoryWithMarker(t, config.LuaRocksCfg.RootDir)
+			require.NoError(t, os.WriteFile(filepath.Join(runtime, "marker"), []byte("installed"), 0600))
+			require.NoError(t, os.Symlink("lua/5.4.8", config.CurrentDir))
 
-	_, stderr, completed := testutil.CaptureCommandOutput(t, func() { CmdInstall([]string{"latest"}) })
-	require.False(t, completed)
-	require.Equal(t, 1, cli.ExitCode, stderr)
-	require.Contains(t, stderr, "version \"latest\" does not defined")
-	testutil.AssertFileContent(t, filepath.Join(runtime, "marker"), "installed")
-	link, err := os.Readlink(config.CurrentDir)
-	require.NoError(t, err)
-	require.Equal(t, "lua/5.4.8", link)
-	_, err = os.Lstat(filepath.Join(runtime, "lua_modules"))
-	require.True(t, os.IsNotExist(err))
+			versions := version.NewVersions()
+			if tc.branch {
+				versions.AddBranch(tc.release, "origin")
+			} else if tc.release != "" {
+				require.True(t, versions.Add(tc.target+"-"+tc.release+".tar.gz", tc.release, "", ".tar.gz"))
+			}
+			metadata := tc.target + "_vers.txt"
+			require.NoError(t, versions.WriteFile(filepath.Join(root, metadata)))
+
+			_, stderr, completed := testutil.CaptureCommandOutput(t, func() { CmdInstall([]string{tc.query}) })
+			require.False(t, completed)
+			require.Equal(t, 1, cli.ExitCode, stderr)
+			require.Contains(t, stderr, tc.target+" version \"latest\" does not defined")
+			require.Contains(t, stderr, metadata)
+			testutil.AssertFileContent(t, filepath.Join(runtime, "marker"), "installed")
+			link, err := os.Readlink(config.CurrentDir)
+			require.NoError(t, err)
+			require.Equal(t, "lua/5.4.8", link)
+			_, err = os.Lstat(filepath.Join(runtime, "lua_modules"))
+			require.True(t, os.IsNotExist(err))
+		})
+	}
 }
 
 func TestIfMissingUsesExistingLuaAndLuaJitDirectories(t *testing.T) {

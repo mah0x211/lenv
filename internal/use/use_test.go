@@ -87,21 +87,42 @@ func TestLuaRocksSelectionRequiresSelectedRuntime(t *testing.T) {
 }
 
 func TestLatestSelectionFailureKeepsCurrentRuntime(t *testing.T) {
-	root := newUseProject(t)
-	runtime := filepath.Join(root, "lua", "5.4.8")
-	require.NoError(t, os.Remove(filepath.Join(runtime, "lua_modules")))
-	require.NoError(t, version.NewVersions().WriteFile(config.LuaCfg.VersionFile))
+	for _, tc := range []struct {
+		name, query, target, release string
+		branch                       bool
+	}{
+		{"empty Lua metadata", "latest", "lua", "", false},
+		{"Lua prerelease only", "latest", "lua", "5.5.0-rc1", false},
+		{"LuaJIT branch only", "lj-latest", "luajit", "v2.1", true},
+		{"LuaRocks prerelease only", ":latest", "luarocks", "3.13.0-rc1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newUseProject(t)
+			runtime := filepath.Join(root, "lua", "5.4.8")
+			require.NoError(t, os.Remove(filepath.Join(runtime, "lua_modules")))
 
-	stderr, completed := runUse(t, "latest")
-	require.False(t, completed)
-	require.Equal(t, 1, cli.ExitCode, stderr)
-	require.Contains(t, stderr, "version \"latest\" does not defined")
-	testutil.AssertFileContent(t, filepath.Join(runtime, "marker"), "5.4.8")
-	link, err := os.Readlink(config.CurrentDir)
-	require.NoError(t, err)
-	require.Equal(t, "lua/5.4.8", link)
-	_, err = os.Lstat(filepath.Join(runtime, "lua_modules"))
-	require.True(t, os.IsNotExist(err))
+			versions := version.NewVersions()
+			if tc.branch {
+				versions.AddBranch(tc.release, "origin")
+			} else if tc.release != "" {
+				require.True(t, versions.Add(tc.target+"-"+tc.release+".tar.gz", tc.release, "", ".tar.gz"))
+			}
+			metadata := tc.target + "_vers.txt"
+			require.NoError(t, versions.WriteFile(filepath.Join(root, metadata)))
+
+			stderr, completed := runUse(t, tc.query)
+			require.False(t, completed)
+			require.Equal(t, 1, cli.ExitCode, stderr)
+			require.Contains(t, stderr, tc.target+" version \"latest\" does not defined")
+			require.Contains(t, stderr, metadata)
+			testutil.AssertFileContent(t, filepath.Join(runtime, "marker"), "5.4.8")
+			link, err := os.Readlink(config.CurrentDir)
+			require.NoError(t, err)
+			require.Equal(t, "lua/5.4.8", link)
+			_, err = os.Lstat(filepath.Join(runtime, "lua_modules"))
+			require.True(t, os.IsNotExist(err))
+		})
+	}
 }
 
 func TestUseCommandRejectsUnavailableTargets(t *testing.T) {
