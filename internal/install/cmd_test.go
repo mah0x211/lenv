@@ -19,29 +19,34 @@ import (
 )
 
 func TestParseInstallOptions(t *testing.T) {
+	const missingVersion = "no version specified"
 	for _, tc := range []struct {
-		name    string
-		args    []string
-		fetch   bool
-		version string
-		build   []string
-		invalid bool
+		name      string
+		args      []string
+		fetch     bool
+		version   string
+		build     []string
+		wantError string
 	}{
-		{"existing", []string{"5.4.", "linux", "MYCFLAGS=-O2"}, false, "5.4.", []string{"linux", "MYCFLAGS=-O2"}, false},
-		{"refresh", []string{"--fetch", "5.5.:latest", "linux"}, true, "5.5.:latest", []string{"linux"}, false},
-		{"LuaJIT", []string{"--fetch", "lj-v2.1"}, true, "lj-v2.1", []string{}, false},
-		{"LuaRocks", []string{"--fetch", ":latest"}, true, ":latest", []string{}, false},
-		{"build arguments", []string{"latest", "--fetch", "-j4"}, false, "latest", []string{"--fetch", "-j4"}, false},
-		{"missing", nil, false, "", nil, true},
-		{"missing after flag", []string{"--fetch"}, false, "", nil, true},
-		{"empty", []string{""}, false, "", nil, true},
-		{"colon", []string{":"}, false, "", nil, true},
-		{"unknown", []string{"--unknown", "latest"}, false, "", nil, true},
+		{"existing", []string{"5.4.", "linux", "MYCFLAGS=-O2"}, false, "5.4.", []string{"linux", "MYCFLAGS=-O2"}, ""},
+		{"refresh", []string{"--fetch", "5.5.:latest", "linux"}, true, "5.5.:latest", []string{"linux"}, ""},
+		{"LuaJIT", []string{"--fetch", "lj-v2.1"}, true, "lj-v2.1", []string{}, ""},
+		{"LuaRocks", []string{"--fetch", ":latest"}, true, ":latest", []string{}, ""},
+		{"build arguments", []string{"latest", "--fetch", "-j4"}, false, "latest", []string{"--fetch", "-j4"}, ""},
+		{"missing", nil, false, "", nil, missingVersion},
+		{"missing after fetch", []string{"--fetch"}, false, "", nil, missingVersion},
+		{"missing after if-missing", []string{"--if-missing"}, false, "", nil, missingVersion},
+		{"missing after rebuild", []string{"--rebuild"}, false, "", nil, missingVersion},
+		{"missing after no-rebuild", []string{"--no-rebuild"}, false, "", nil, missingVersion},
+		{"missing after allow-missing-gpg", []string{"--allow-missing-gpg"}, false, "", nil, missingVersion},
+		{"empty", []string{""}, false, "", nil, missingVersion},
+		{"colon", []string{":"}, false, "", nil, missingVersion},
+		{"unknown", []string{"--unknown", "latest"}, false, "", nil, "unknown install option \"--unknown\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options, err := parseInstallOptions(tc.args)
-			if tc.invalid {
-				require.Error(t, err)
+			if tc.wantError != "" {
+				require.EqualError(t, err, tc.wantError)
 				return
 			}
 			require.NoError(t, err)
